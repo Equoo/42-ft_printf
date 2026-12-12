@@ -1,59 +1,75 @@
-NAME = libftprintf.a
-CC = cc
-AR = ar -rcs
-ARMERGE = echo "create libftprintf.a\naddlib libft/libft.a\naddlib libftprintf.a\nsave\nend" | ar -M
-LIB = libft/libft.a
+NAME		:= libftprintf.a
 
-CFLAGS = -Wall -Wextra -Werror -MMD
-PRINTF_SRCS = ft_printf.c\
-       printf_utils.c\
-       printf_converts.c\
-       printf_nbrtostr.c
-SRCS_BONUS = ft_printf_bonus.c\
-       printf_utils_bonus.c\
-       printf_converts_bonus.c\
-       printf_nbrtostr_bonus.c
-DIR_OBJ = obj/
-SRC_DIR = src/
-INC_DIR = headers/
-OBJS = ${patsubst %.c,$(DIR_OBJ)%.o, $(PRINTF_SRCS)}
+CC			:= cc
+CFLAGS		:= -Wall -Wextra -Werror
+CPPFLAGS	:= -I headers -MMD -MP
+AR			:= ar rcs
+RM			:= rm -rf
 
-DEPS= ${patsubst %.c,$(DIR_OBJ)%.d, $(PRINTF_SRCS)}
--include $(DEPS)
+SRC_DIR		:= src
+OBJ_DIR		:= obj
 
-.PHONY: all
+SRCS		:= \
+	printf.c \
+	format.c \
+	flags.c \
+	tag.c \
+	value.c \
+	types/signed.c \
+	types/unsigned.c \
+	types/double.c \
+	types/char.c \
+	types/string.c \
+	libft/ft_isdigit.c \
+	libft/ft_max.c \
+	libft/ft_min.c \
+	libft/ft_memcpy.c \
+	libft/ft_memset.c \
+	libft/ft_strlen.c
+
+OBJS		:= $(addprefix $(OBJ_DIR)/, $(SRCS:.c=.o))
+DEPS		:= $(OBJS:.o=.d)
+
+TESTER		:= tester
+TESTER_SRC	:= tests/tester.c
+
+# ---------------------------------------------------------------------------- #
+
+.DEFAULT_GOAL := all
+
 all: $(NAME)
 
-.PHONY: bonus
-bonus: 
-	$(MAKE) --no-print-directory PRINTF_SRCS="$(SRCS_BONUS)"
+$(NAME): $(OBJS)
+	@$(AR) $@ $^
+	@printf "\033[32m✔ built %s\033[0m\n" "$@"
 
-%/:
-	mkdir -p $@
+$(OBJ_DIR)/%.o: $(SRC_DIR)/%.c Makefile
+	@mkdir -p $(@D)
+	@printf "\033[36m  CC\033[0m %s\n" "$<"
+	@$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
 
-$(DIR_OBJ)%.o: $(SRC_DIR)%.c Makefile
-	$(CC) $(CFLAGS) -I $(INC_DIR) -I libft -c $< -o $@
+bonus: all
 
-$(LIB):
-	$(MAKE) -C ./libft
+test: $(TESTER)
+	@./$(TESTER) $(ARGS)
 
-$(NAME): $(LIB) $(DIR_OBJ) $(OBJS) Makefile
-	$(AR) $@ $(OBJS)
-	$(ARMERGE)
+$(TESTER): $(TESTER_SRC) $(NAME)
+	@$(CC) -Wall -Wextra -Wno-format -g -I headers $< $(NAME) -lm -o $@
 
-.PHONY: clean
+debug: CFLAGS += -g3 -fsanitize=address,undefined
+debug: re
+
 clean:
-	$(MAKE) clean --no-print-directory -C ./libft
-	rm -Rf $(DIR_OBJ)
+	@$(RM) $(OBJ_DIR)
+	@printf "\033[33m✘ removed objects\033[0m\n"
 
-.PHONY: fclean
 fclean: clean
-	$(MAKE) fclean --no-print-directory -C ./libft
-	rm -f $(NAME)
+	@$(RM) $(NAME) $(TESTER)
+	@printf "\033[33m✘ removed %s\033[0m\n" "$(NAME)"
 
-.PHONY: re
-re:
-	$(MAKE) fclean
-	$(MAKE) all 
+re: fclean
+	@$(MAKE) --no-print-directory all
 
-.DEFAULT_GOAL = all
+-include $(DEPS)
+
+.PHONY: all bonus test debug clean fclean re
