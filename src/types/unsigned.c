@@ -38,8 +38,8 @@ size_t format_unsigned(char *str, uint64_t nb, t_fmt_tag tag) {
 		unsigned_headers(str - fill, nb, tag.flags);
 	else
 		unsigned_headers(str, nb, tag.flags);
-	printf("FNT %zd, %zd\n", len, total);
-	if (tag.precision == 0) return (total);
+	if (tag.precision == 0 || (!nb && has_flags(tag.flags, FLAG_O | FLAG_HASH)))
+		return (total);
 	if (tag.flags & FLAG_MINUS)
 		put_nbr(str, nb, len, tag);
 	else

@@ -52,7 +52,8 @@ typedef enum e_fmt_flags {
 	FLAG_PLUS = 1 << 11,
 	FLAG_ZERO = 1 << 12,
 	FLAG_SPACE = 1 << 13,
-	FLAG_HASH = 1 << 14
+	FLAG_HASH = 1 << 14,
+	FLAG_F_MINUS = 1 << 15
 } t_fmt_flags;
 
 typedef struct s_fmt_tag {
@@ -67,7 +68,7 @@ typedef union u_fmt_val {
 	uint64_t uint64;
 	intptr_t ptr;
 	char *s;
-	float f;
+	double d;
 	char c;
 	unsigned char uc;
 	short int si;
@@ -95,11 +96,11 @@ t_fmt_flags char_to_flag(char c, t_fmt_flags *out);
 t_fmt_flags char_to_typeflag(char c, t_fmt_flags *out);
 int has_flags(t_fmt_flags a, t_fmt_flags b);
 
-size_t format_value(char *buffer, size_t size, t_fmt_val value, t_fmt_tag tag);
+size_t format_value(char *buffer, t_fmt_val value, t_fmt_tag tag);
 size_t format_signed(char *str, int64_t nb, t_fmt_tag tag);
 size_t format_unsigned(char *str, uint64_t nb, t_fmt_tag tag);
 size_t format_pointer(char *str, uint64_t nb, t_fmt_tag tag);
-size_t format_double(char *str, size_t size, float nb, t_fmt_tag tag);
+size_t format_double(char *str, double nb, t_fmt_tag tag);
 size_t format_string(char *buffer, char *str, t_fmt_tag tag);
 size_t format_char(char *buffer, char c, t_fmt_tag tag);
 

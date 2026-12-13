@@ -20,7 +20,7 @@
 #include "libft.h"
 
 static void add_sign(char *str, int64_t nb, t_fmt_flags flags) {
-	if (nb < 0)
+	if (nb < 0 || flags & FLAG_F_MINUS)
 		str[0] = '-';
 	else if (flags & FLAG_PLUS)
 		str[0] = '+';

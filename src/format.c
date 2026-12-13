@@ -53,7 +53,7 @@ int vformat(char *str, const size_t size, const char *format, va_list ap) {
 		tag = extract_tag(&fmt);
 		if (tag.precision == -2) tag.precision = va_arg(ap, int);
 		value = pop_value(ap, tag);
-		written += format_value(str + written, size - written, value, tag);
+		written += format_value(str + written, value, tag);
 	}
 	str[written] = 0;
 	return (written);

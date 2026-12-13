@@ -11,6 +11,7 @@
 /*                                                                            */
 /* ************************************************************************** */
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -19,42 +20,59 @@
 #include "ft_printf_intern.h"
 #include "libft.h"
 
-// static int	has_flags(t_format_flags a, t_format_flags b)
-// {
-// 	return ((a & b) == b);
-// }
-
-size_t err_to_str(char *str, size_t size, float nb) {
-	size_t sup;
-
-	sup = 0;
-	if (isinff(nb)) {
-		if (size >= 1 && nb < 0 && size-- && ++sup) str[0] = '-';
-		if (size >= 4) ft_memcpy(str + sup, "inff", 4);
-		return (4 + sup);
+static int format_double_err(char *str, float nb, t_fmt_tag tag, size_t *written) {
+	if (nb > FLT_MAX) {
+		*written = format_string(str, "inf", tag);
+	} else if (nb < -FLT_MAX) {
+		*written = format_string(str, "-inf", tag);
+	} else if (nb != nb) {
+		*written = format_string(str, "-nan", tag);
+	} else {
+		*written = 0;
+		return (0);
 	}
-	if (isnan(nb)) {
-		if (size >= 3) ft_memcpy(str, "nan", 3);
-		return (3);
-	}
-	return (0);
+	return (1);
 }
 
-size_t format_double(char *str, size_t size, float nb, t_fmt_tag tag) {
+static size_t power10(float val, int pow) {
+	int i;
+
+	i = 0;
+	while (i < pow) {
+		val *= 10;
+		i++;
+	}
+	return (val);
+}
+
+static int64_t ft_round(int64_t x) {
+	if (x % 10 >= 5) x += 10;
+	return (x / 10);
+}
+
+size_t format_double(char *str, double nb, t_fmt_tag tag) {
 	int64_t base;
 	uint64_t fract;
-	size_t total;
-	size_t total2;
+	size_t written;
+	t_fmt_tag base_tag;
+	int precision;
 
-	total = err_to_str(str, size, nb);
-	if (total) return (total);
+	precision = 6;
+	if (tag.precision >= 0) precision = tag.precision;
+	if (format_double_err(str, nb, tag, &written)) return (written);
 	base = (int64_t)nb;
-	fract = (uint64_t)((nb - base + 1) * 1000000);
-	total = format_signed(str, base, (t_fmt_tag){.size = FSIZE_L});
-	total2 = format_unsigned(str + total, fract,
-							 (t_fmt_tag){.flags = FLAG_I, .size = FSIZE_L});
-	str[total] = '.';
-	total += total2;
-	(void)tag;
-	return (total);
+	fract = (uint64_t)(power10(nb - base, precision));
+	if (precision == 0) base += fract;
+	base_tag = (t_fmt_tag){.flags = tag.flags, .precision = -1, .width = -1};
+	base_tag.flags |= FLAG_I;
+	if (nb == 0.f) base_tag.flags |= FLAG_F_MINUS;
+	written = format_signed(str, base, base_tag);
+	if (precision != 0) {
+		str[written] = '.';
+		written++;
+		written += format_unsigned(
+			str + written, fract,
+			(t_fmt_tag){.flags = FLAG_U, .precision = precision, .width = -1});
+	}
+	return (written);
 }

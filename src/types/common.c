@@ -41,12 +41,11 @@ size_t unsigned_headers(char *str, uint64_t nb, t_fmt_flags flags) {
 
 	written = 0;
 	header = 0;
-	if (nb == 0) return (written);
 	if (has_flags(flags, FLAG_HASH | FLAG_O))
 		header = "0";
-	else if (has_flags(flags, FLAG_HASH | FLAG_X) || flags & FLAG_P)
+	else if (nb && (has_flags(flags, FLAG_HASH | FLAG_X) || flags & FLAG_P))
 		header = "0x";
-	else if (has_flags(flags, FLAG_HASH | FLAG_XU))
+	else if (nb && has_flags(flags, FLAG_HASH | FLAG_XU))
 		header = "0X";
 	if (header) {
 		written = ft_strlen(header);
@@ -69,8 +68,10 @@ size_t get_nb_len(const int64_t snb, const t_fmt_tag tag, const int issigned) {
 	}
 	len = ft_max(1, len);
 	if (tag.precision >= 0) len = tag.precision;
+	if (!snb && has_flags(tag.flags, FLAG_O | FLAG_HASH)) len = 0;
 	if (!issigned) len += unsigned_headers(NULL, snb, tag.flags);
-	if (issigned && (snb < 0 || tag.flags & FLAG_PLUS || tag.flags & FLAG_SPACE))
+	if (issigned && (snb < 0 || tag.flags & FLAG_PLUS || tag.flags & FLAG_SPACE ||
+					 tag.flags & FLAG_F_MINUS))
 		len++;
 	return (len);
 }

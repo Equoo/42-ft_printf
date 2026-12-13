@@ -56,7 +56,7 @@ t_fmt_val pop_value(va_list ap, t_fmt_tag tag) {
 	if (tag.flags & (FLAG_P | FLAG_S))
 		v.ptr = va_arg(ap, intptr_t);
 	else if (tag.flags & (FLAG_F | FLAG_FU))
-		v.f = va_arg(ap, double);
+		v.d = va_arg(ap, double);
 	else if (tag.flags & (FLAG_I | FLAG_C))
 		v = get_signed_value(ap, tag);
 	else
@@ -64,7 +64,7 @@ t_fmt_val pop_value(va_list ap, t_fmt_tag tag) {
 	return (v);
 }
 
-size_t format_value(char *buffer, size_t size, t_fmt_val value, t_fmt_tag tag) {
+size_t format_value(char *buffer, t_fmt_val value, t_fmt_tag tag) {
 	size_t written;
 
 	written = 0;
@@ -79,6 +79,6 @@ size_t format_value(char *buffer, size_t size, t_fmt_val value, t_fmt_tag tag) {
 	else if (tag.flags & FLAG_S)
 		written = format_string(buffer, value.s, tag);
 	else if (tag.flags & (FLAG_F | FLAG_FU))
-		written = format_double(buffer, size, value.f, tag);
+		written = format_double(buffer, value.d, tag);
 	return (written);
 }
