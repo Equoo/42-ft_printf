@@ -11,25 +11,24 @@
 /*                                                                            */
 /* ************************************************************************** */
 
-#include "ft_printf_intern.h"
-#include "libft.h"
 #include <stddef.h>
 #include <stdlib.h>
 
-size_t format_string(char *buffer, const size_t size, char *str,
-                     t_fmt_tag tag) {
-	size_t str_len;
-	size_t written;
+#include "ft_printf_intern.h"
+#include "libft.h"
 
-	written = 0;
+size_t format_string(char *buffer, char *str, t_fmt_tag tag) {
+	size_t written;
+	size_t len;
+
 	if (!str) {
-		str_len = ft_min(6, size);
-		ft_memcpy(buffer, "(void)", str_len);
-		return (str_len);
+		if (tag.precision != -1) return (0);
+		str = "(null)";
 	}
-	str_len = ft_strlen(str);
-	ft_memcpy(buffer, str, str_len);
-	written = str_len;
-	(void)tag;
+	len = ft_strlen(str);
+	if (tag.precision != -1) len = ft_min(len, tag.precision);
+	written = fill_format(&buffer, tag, len);
+	ft_memcpy(buffer, str, len);
+	written += len;
 	return (written);
 }

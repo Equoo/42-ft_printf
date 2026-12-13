@@ -83,9 +83,10 @@ typedef union u_fmt_val {
 
 int vformat(char *str, const size_t size, const char *format, va_list ap);
 
-void nb_fill_char(char *str, t_fmt_tag tag, const size_t total);
-size_t get_nb_len(const int64_t snb, const int base, t_fmt_tag *tag,
-                  const int issigned);
+size_t fill_format(char **str, t_fmt_tag tag, const size_t total);
+size_t get_nb_len(const int64_t snb, const t_fmt_tag tag, const int issigned);
+size_t unsigned_headers(char *str, uint64_t nb, t_fmt_flags flags);
+int base_fromtag(char **base, t_fmt_tag tag);
 
 t_fmt_val pop_value(va_list ap, t_fmt_tag tag);
 
@@ -95,10 +96,11 @@ t_fmt_flags char_to_typeflag(char c, t_fmt_flags *out);
 int has_flags(t_fmt_flags a, t_fmt_flags b);
 
 size_t format_value(char *buffer, size_t size, t_fmt_val value, t_fmt_tag tag);
-size_t format_signed(char *str, size_t size, int64_t nb, t_fmt_tag tag);
-size_t format_unsigned(char *str, size_t size, uint64_t nb, t_fmt_tag tag);
+size_t format_signed(char *str, int64_t nb, t_fmt_tag tag);
+size_t format_unsigned(char *str, uint64_t nb, t_fmt_tag tag);
+size_t format_pointer(char *str, uint64_t nb, t_fmt_tag tag);
 size_t format_double(char *str, size_t size, float nb, t_fmt_tag tag);
-size_t format_string(char *buffer, size_t size, char *str, t_fmt_tag tag);
+size_t format_string(char *buffer, char *str, t_fmt_tag tag);
 size_t format_char(char *buffer, char c, t_fmt_tag tag);
 
 #endif

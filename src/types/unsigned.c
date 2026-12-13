@@ -10,70 +10,39 @@
 /*                                                                            */
 /* ************************************************************************** */
 
+#include <stdint.h>
+#include <stdio.h>
+
 #include "ft_printf_intern.h"
 #include "libft.h"
 
-static int get_base_fromtag(char **base, t_fmt_tag tag) {
-	int len;
-
-	len = 10;
-	*base = BASE10;
-	if (tag.flags & FLAG_I || tag.flags & FLAG_U)
-		len = 10;
-	else if (tag.flags & FLAG_O)
-		len = 8;
-	else {
-		*base = BASE16L;
-		len = 16;
-		if (tag.flags & FLAG_XU)
-			*base = BASE16U;
-	}
-	return (len);
-}
-
-static size_t unsigned_headers(char *str, t_fmt_flags flags) {
-	size_t written;
-	char *header;
-
-	written = 0;
-	header = 0;
-	if (has_flags(flags, FLAG_HASH | FLAG_O))
-		header = "0";
-	else if (has_flags(flags, FLAG_HASH | FLAG_X) || flags & FLAG_P)
-		header = "0x";
-	else if (has_flags(flags, FLAG_HASH | FLAG_XU))
-		header = "0X";
-	if (header) {
-		written = ft_strlen(header);
-		if (str)
-			ft_memcpy(str, header, written);
-	}
-	return (written);
-}
-
-size_t format_unsigned(char *str, const size_t size, uint64_t nb,
-                       t_fmt_tag tag) {
+static void put_nbr(char *str, uint64_t nb, size_t len, t_fmt_tag tag) {
 	char *base;
-	const int baselen = get_base_fromtag(&base, tag);
-	size_t nb_len;
-	size_t total;
-	size_t len;
+	const int baselen = base_fromtag(&base, tag);
 
-	nb_len = get_nb_len(nb, baselen, &tag, 0);
-	nb_len += unsigned_headers(NULL, tag.flags);
-	total = ft_lmax(tag.width, nb_len);
-	if ((size_t)(total + 1) >= size)
-		return (0);
-	len = nb_len - 1;
-	nb_fill_char(str, tag, total);
-	if (!(tag.flags & FLAG_MINUS))
-		str += ft_lmax(tag.width - nb_len, 0);
-	unsigned_headers(str, tag.flags);
-	if (!nb)
-		str[0] = '0';
+	if (!nb) str[--len] = base[0];
 	while (nb) {
-		str[len--] = base[nb % baselen];
+		str[--len] = base[nb % baselen];
 		nb /= baselen;
 	}
+}
+
+size_t format_unsigned(char *str, uint64_t nb, t_fmt_tag tag) {
+	const size_t len = get_nb_len(nb, tag, 0);
+	const size_t fill = fill_format(&str, tag, len);
+	size_t total;
+
+	total = ft_lmax(tag.width, len);
+	if (tag.precision > 0) ft_memset(str, '0', total - fill);
+	if (tag.flags & FLAG_ZERO && tag.precision < 0)
+		unsigned_headers(str - fill, nb, tag.flags);
+	else
+		unsigned_headers(str, nb, tag.flags);
+	printf("FNT %zd, %zd\n", len, total);
+	if (tag.precision == 0) return (total);
+	if (tag.flags & FLAG_MINUS)
+		put_nbr(str, nb, len, tag);
+	else
+		put_nbr(str, nb, total - fill, tag);
 	return (total);
 }

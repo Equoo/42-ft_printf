@@ -15,8 +15,10 @@ SRCS		:= \
 	flags.c \
 	tag.c \
 	value.c \
+	types/common.c \
 	types/signed.c \
 	types/unsigned.c \
+	types/pointer.c \
 	types/double.c \
 	types/char.c \
 	types/string.c \

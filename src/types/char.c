@@ -11,16 +11,17 @@
 /*                                                                            */
 /* ************************************************************************** */
 
-#include "ft_printf_intern.h"
-#include "libft.h"
 #include <stddef.h>
 #include <stdlib.h>
+
+#include "ft_printf_intern.h"
+#include "libft.h"
 
 size_t format_char(char *buffer, char c, t_fmt_tag tag) {
 	size_t written;
 
-	written = 1;
+	written = fill_format(&buffer, tag, 1);
+	written++;
 	*buffer = c;
-	(void)tag;
 	return (written);
 }

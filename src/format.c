@@ -11,10 +11,11 @@
 /*                                                                            */
 /* ************************************************************************** */
 
-#include "ft_printf_intern.h"
 #include <limits.h>
 #include <stdarg.h>
 #include <stdint.h>
+
+#include "ft_printf_intern.h"
 
 static size_t cp_to_next_tag(char *buffer, char **format, const size_t size) {
 	size_t i;
@@ -48,11 +49,9 @@ int vformat(char *str, const size_t size, const char *format, va_list ap) {
 	written = 0;
 	while (*fmt) {
 		written += cp_to_next_tag(str + written, &fmt, size - written);
-		if (!*fmt)
-			break;
+		if (!*fmt) break;
 		tag = extract_tag(&fmt);
-		if (tag.precision == -2)
-			tag.precision = va_arg(ap, int);
+		if (tag.precision == -2) tag.precision = va_arg(ap, int);
 		value = pop_value(ap, tag);
 		written += format_value(str + written, size - written, value, tag);
 	}
