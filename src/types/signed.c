@@ -38,16 +38,17 @@ static void put_nbr(char *str, int64_t nb, size_t len) {
 }
 
 size_t format_signed(char *str, int64_t nb, t_fmt_tag tag) {
-	const size_t len = get_nb_len(nb, tag, 1);
+	const size_t len = get_nb_len(nb, tag, 1, NULL);
 	const size_t total = ft_lmax(tag.width, len);
 	const size_t fill = fill_format(&str, tag, len);
 
+	// printf("feur %.0d\n", 0);
 	if (tag.precision > 0) ft_memset(str, '0', total - fill);
-	if (tag.precision == 0) return (total);
-	if (tag.flags & FLAG_ZERO && tag.precision < 0)
+	if (tag.flags & FLAG_ZERO && ~tag.flags & FLAG_MINUS && tag.precision < 0)
 		add_sign(str - fill, nb, tag.flags);
 	else
 		add_sign(str, nb, tag.flags);
+	if (tag.precision == 0 && nb == 0) return (total);
 	if (tag.flags & FLAG_MINUS)
 		put_nbr(str, nb, len);
 	else

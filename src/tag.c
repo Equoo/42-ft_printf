@@ -46,19 +46,22 @@ static int take_digit(char **c) {
 }
 
 int tag_get_number(char **str) {
+	int oldnbr;
 	int nbr;
 	int digit;
 
 	nbr = 0;
-	if (!ft_isdigit(**str))	 // NOTE: removed || **str == '0'
-		return (0);
+	oldnbr = 0;
+	if (!ft_isdigit(**str)) return (0);
 	digit = take_digit(str);
 	while (digit != -1) {
+		oldnbr = nbr;
 		if (nbr > (INT_MAX - digit) / 10) {
 			nbr = INT_MAX;
 			break;
 		} else
 			nbr = nbr * 10 + digit;
+		if (nbr < oldnbr) return (-1);
 		digit = take_digit(str);
 	}
 	return (nbr);
@@ -70,12 +73,14 @@ t_fmt_tag extract_tag(char **format) {
 	tag = (t_fmt_tag){.precision = -1};
 	while (char_to_flag(**format, &tag.flags)) (*format)++;
 	tag.width = tag_get_number(format);
+	if (tag.width < 0) return ((t_fmt_tag){.flags = FLAG_ERR});
 	if (**format == '.' && (*format)++) {
 		if (**format == '*') {
 			tag.precision = -2;
 			(*format)++;
 		} else {
 			tag.precision = tag_get_number(format);
+			if (tag.precision < 0) return ((t_fmt_tag){.flags = FLAG_ERR});
 		}
 	}
 	tag.size = tag_get_size(format);

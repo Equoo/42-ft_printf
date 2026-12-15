@@ -22,8 +22,10 @@ size_t format_string(char *buffer, char *str, t_fmt_tag tag) {
 	size_t len;
 
 	if (!str) {
-		if (tag.precision != -1) return (0);
-		str = "(null)";
+		if (tag.precision > 0 && tag.precision < 6)
+			str = "";
+		else
+			str = "(null)";
 	}
 	len = ft_strlen(str);
 	if (tag.precision != -1) len = ft_min(len, tag.precision);

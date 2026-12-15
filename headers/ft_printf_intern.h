@@ -53,7 +53,8 @@ typedef enum e_fmt_flags {
 	FLAG_ZERO = 1 << 12,
 	FLAG_SPACE = 1 << 13,
 	FLAG_HASH = 1 << 14,
-	FLAG_F_MINUS = 1 << 15
+	FLAG_F_MINUS = 1 << 15,
+	FLAG_ERR = 1 << 16
 } t_fmt_flags;
 
 typedef struct s_fmt_tag {
@@ -85,8 +86,9 @@ typedef union u_fmt_val {
 int vformat(char *str, const size_t size, const char *format, va_list ap);
 
 size_t fill_format(char **str, t_fmt_tag tag, const size_t total);
-size_t get_nb_len(const int64_t snb, const t_fmt_tag tag, const int issigned);
-size_t unsigned_headers(char *str, uint64_t nb, t_fmt_flags flags);
+size_t get_nb_len(const int64_t snb, const t_fmt_tag tag, const int issigned,
+				  size_t *nblen_out);
+size_t unsigned_headers(char *str, uint64_t nb, size_t len, t_fmt_tag tag);
 int base_fromtag(char **base, t_fmt_tag tag);
 
 t_fmt_val pop_value(va_list ap, t_fmt_tag tag);

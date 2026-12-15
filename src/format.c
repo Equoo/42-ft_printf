@@ -51,6 +51,7 @@ int vformat(char *str, const size_t size, const char *format, va_list ap) {
 		written += cp_to_next_tag(str + written, &fmt, size - written);
 		if (!*fmt) break;
 		tag = extract_tag(&fmt);
+		if (tag.flags & FLAG_ERR) return (-1);
 		if (tag.precision == -2) tag.precision = va_arg(ap, int);
 		value = pop_value(ap, tag);
 		written += format_value(str + written, value, tag);

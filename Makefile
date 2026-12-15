@@ -33,7 +33,8 @@ OBJS		:= $(addprefix $(OBJ_DIR)/, $(SRCS:.c=.o))
 DEPS		:= $(OBJS:.o=.d)
 
 TESTER		:= tester
-TESTER_SRC	:= tests/tester.c
+TESTER_SRC	:= tests/tester.c tests/t_basic.c tests/t_float.c tests/t_grid.c \
+			   tests/t_stress.c tests/t_fuzz.c
 
 # ---------------------------------------------------------------------------- #
 
@@ -55,8 +56,8 @@ bonus: all
 test: $(TESTER)
 	@./$(TESTER) $(ARGS)
 
-$(TESTER): $(TESTER_SRC) $(NAME)
-	@$(CC) -Wall -Wextra -Wno-format -g -I headers $< $(NAME) -lm -o $@
+$(TESTER): $(TESTER_SRC) tests/tester.h $(NAME)
+	@$(CC) -Wall -Wextra -Wno-format -Wno-format-overflow -g -I headers -I tests $(TESTER_SRC) $(NAME) -lm -o $@
 
 debug: CFLAGS += -g3 -fsanitize=address,undefined
 debug: re

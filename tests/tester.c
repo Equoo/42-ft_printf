@@ -1,29 +1,35 @@
 /*
  * ft_printf tester
  *
- * Every test runs ft_vdprintf in a forked child (so a crash or infinite loop
- * only fails that one test), captures what it writes and what it returns,
- * and compares both to the libc reference (vsnprintf).
- *
- * usage: ./tester [-v] [section ...]
+ * usage: ./tester [-v] [-a] [-l] [-s seed] [-n count] [section ...]
  *   -v         also print passing tests
- *   section    only run sections whose name contains one of these words
+ *   -a         print every failure (default: the first 8 of each section)
+ *   -l         list sections and exit
+ *   -s seed    seed for the fuzz sections (default 42)
+ *   -n count   number of fuzz cases (default 3000)
+ *   section    only run sections whose name contains one of these words;
+ *              optional sections (marked *) only run when named
  */
 
-#include "ft_printf.h"
+#include "tester.h"
+
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
-#include <stdarg.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #define TIMEOUT_SEC 2
-#define OUT_MAX (1 << 16)
+#define MEM_LIMIT (1L << 30)
+#define FSIZE_LIMIT (2L * OUT_MAX)
+#define SHOW_MAX 8
+#define MAX_TIMEOUTS 5
 
 #define GREEN "\033[32m"
 #define RED "\033[31m"
@@ -32,18 +38,151 @@
 #define DIM "\033[2m"
 #define RESET "\033[0m"
 
-static int g_verbose;
+t_opts g_opt = {.seed = 42, .fuzz_n = 3000};
+char g_exp[OUT_MAX];
+
+static char g_got[OUT_MAX];
+static char g_stray[4096];
+static int g_out_fd = -1;
+static int g_stray_fd = -1;
+static int g_null_fd = -1;
+static volatile int *g_shared;
+static pid_t g_pid;
+
 static int g_pass;
 static int g_fail;
-static int g_skip_section;
-static int g_argc;
-static char **g_argv;
+static int g_sec_pass;
+static int g_sec_fail;
+static int g_sec_timeouts;
+static int g_sec_skipped;
 
 /* ------------------------------------------------------------------------ */
+/* child handling                                                           */
 
-static void print_escaped(const char *s, int len) {
+static int make_tmp(void) {
+	FILE *f = tmpfile();
+
+	if (!f) {
+		perror("tmpfile");
+		exit(2);
+	}
+	return (fileno(f));
+}
+
+static void reset_fd(int fd) {
+	if (ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) != 0) {
+		perror("reset tmp file");
+		exit(2);
+	}
+}
+
+int child_fd(void) { return (g_out_fd); }
+
+/* A crash is caught by the child itself and reported through shared memory:
+ * letting the kernel kill it would start the system's core dump handler
+ * (apport, systemd-coredump...), which takes up to a second per crash. */
+static void on_fatal(int sig) {
+	g_shared[5] = sig;
+	_exit(3);
+}
+
+static void child_signals(void) {
+	static char alt[1 << 16];
+	static const int fatal[] = {SIGSEGV, SIGBUS, SIGABRT, SIGFPE, SIGILL,
+	                            SIGTRAP, SIGSYS};
+	stack_t ss = {.ss_sp = alt, .ss_size = sizeof(alt)};
+	struct sigaction sa = {.sa_handler = on_fatal, .sa_flags = SA_ONSTACK};
+	struct rlimit rl = {0, 0};
+
+	sigaltstack(&ss, NULL);
+	sigemptyset(&sa.sa_mask);
+	for (size_t i = 0; i < sizeof(fatal) / sizeof(*fatal); i++)
+		sigaction(fatal[i], &sa, NULL);
+	signal(SIGXFSZ, SIG_IGN); /* past the size limit, write() fails instead */
+	setrlimit(RLIMIT_CORE, &rl);
+}
+
+int child_start(t_cap cap) {
+	struct rlimit rl;
+
+	reset_fd(g_out_fd);
+	reset_fd(g_stray_fd);
+	for (int i = 0; i < 4; i++)
+		g_shared[i] = INT_MIN;
+	g_shared[4] = 0;
+	g_shared[5] = 0;
+	fflush(stdout);
+	fflush(stderr);
+	g_pid = fork();
+	if (g_pid != 0)
+		return (0);
+	child_signals();
+	alarm(TIMEOUT_SEC);
+	rl = (struct rlimit){MEM_LIMIT, MEM_LIMIT};
+	setrlimit(RLIMIT_AS, &rl);
+	rl = (struct rlimit){FSIZE_LIMIT, FSIZE_LIMIT};
+	setrlimit(RLIMIT_FSIZE, &rl);
+	dup2(cap == CAP_STDOUT ? g_out_fd : g_stray_fd, STDOUT_FILENO);
+	dup2(g_null_fd, STDERR_FILENO);
+	return (1);
+}
+
+void child_exit(int r0, int r1) {
+	g_shared[0] = r0;
+	g_shared[1] = r1;
+	g_shared[4] = 1;
+	fflush(stdout);
+	_exit(0);
+}
+
+static long slurp(int fd, char *buf, long cap) {
+	struct stat st;
+	long got = 0;
+	ssize_t n;
+
+	if (fstat(fd, &st) != 0)
+		return (0);
+	while (got < cap && got < st.st_size &&
+	       (n = pread(fd, buf + got, cap - got, got)) > 0)
+		got += n;
+	return (st.st_size);
+}
+
+void child_wait(t_result *res) {
+	static char why[96];
+	int status;
+
+	*res = (t_result){.out = g_got, .stray = g_stray};
+	if (g_pid < 0) {
+		res->err = "fork() failed";
+		return;
+	}
+	waitpid(g_pid, &status, 0);
+	res->out_len = slurp(g_out_fd, g_got, OUT_MAX);
+	res->stray_len = slurp(g_stray_fd, g_stray, sizeof(g_stray));
+	for (int i = 0; i < 4; i++)
+		res->ret[i] = g_shared[i];
+	if (WIFSIGNALED(status) || g_shared[5]) {
+		int sig = g_shared[5] ? g_shared[5] : WTERMSIG(status);
+		if (sig == SIGALRM) {
+			res->err = "TIMEOUT";
+			g_sec_timeouts++;
+		} else {
+			snprintf(why, sizeof(why), "CRASH (%s)", strsignal(sig));
+			res->err = why;
+		}
+	} else if (WEXITSTATUS(status) != 0 || !g_shared[4])
+		res->err = "child exited without returning (exit() called?)";
+	else if (res->out_len >= FSIZE_LIMIT)
+		res->err = "wrote way too much output";
+}
+
+/* ------------------------------------------------------------------------ */
+/* reporting                                                                */
+
+static void print_escaped(const char *s, long len) {
 	putchar('"');
-	for (int i = 0; i < len; i++) {
+	for (long i = 0; i < len; i++) {
 		unsigned char c = s[i];
 		if (c == '\n')
 			fputs("\\n", stdout);
@@ -59,403 +198,273 @@ static void print_escaped(const char *s, int len) {
 	putchar('"');
 }
 
-static void section(const char *name) {
-	g_skip_section = g_argc > 0;
-	for (int i = 0; i < g_argc; i++)
-		if (strstr(name, g_argv[i]))
-			g_skip_section = 0;
-	if (!g_skip_section)
-		printf("\n" BOLD "== %s ==" RESET "\n", name);
+/* prints at most ~100 bytes of s, centred on offset `at` when s is long */
+static void print_window(const char *s, long len, long at) {
+	long from = 0;
+	long n = len;
+
+	if (len > 100) {
+		from = at > 40 ? at - 40 : 0;
+		if (from > len)
+			from = len;
+		n = len - from < 100 ? len - from : 100;
+		if (from)
+			printf(DIM "[%ld bytes] " RESET, from);
+	}
+	print_escaped(s + from, n);
+	if (from + n < len)
+		printf(DIM " [+%ld bytes]" RESET, len - from - n);
 }
 
-/* Runs ft_vdprintf in a child. Returns a status string on failure, NULL if
- * the child exited cleanly. */
-static const char *run_ft(char *out, int *out_len, int *ret, const char *fmt,
-                          va_list ap) {
-	int out_pipe[2];
-	int ret_pipe[2];
-	pid_t pid;
-	int status;
-	static char why[64];
-
-	*out_len = 0;
-	*ret = 0;
-	if (pipe(out_pipe) || pipe(ret_pipe))
-		return ("pipe() failed");
-	fflush(stdout);
-	pid = fork();
-	if (pid < 0)
-		return ("fork() failed");
-	if (pid == 0) {
-		close(out_pipe[0]);
-		close(ret_pipe[0]);
-		alarm(TIMEOUT_SEC);
-		int r = ft_vdprintf(out_pipe[1], fmt, ap);
-		if (write(ret_pipe[1], &r, sizeof(r)) < 0)
-			_exit(2);
-		_exit(0);
-	}
-	close(out_pipe[1]);
-	close(ret_pipe[1]);
-	ssize_t n;
-	while (*out_len < OUT_MAX &&
-	       (n = read(out_pipe[0], out + *out_len, OUT_MAX - *out_len)) > 0)
-		*out_len += n;
-	if (read(ret_pipe[0], ret, sizeof(*ret)) != sizeof(*ret))
-		*ret = INT_MIN;
-	close(out_pipe[0]);
-	close(ret_pipe[0]);
-	waitpid(pid, &status, 0);
-	if (WIFSIGNALED(status)) {
-		int sig = WTERMSIG(status);
-		if (sig == SIGALRM)
-			return ("TIMEOUT");
-		snprintf(why, sizeof(why), "CRASH (%s)", strsignal(sig));
-		return (why);
-	}
-	if (WEXITSTATUS(status) != 0)
-		return ("child exited with error");
-	return (NULL);
+static void print_label(int line, const char *label) {
+	if (line > 0)
+		printf(DIM "line %-4d " RESET, line);
+	print_window(label, strlen(label), 0);
 }
 
-static void check(int line, const char *fmt, ...) {
-	static char expected[OUT_MAX];
-	static char got[OUT_MAX];
-	va_list ap_ref;
-	va_list ap_ft;
-	int exp_len;
-	int got_len;
-	int got_ret;
-	const char *err;
+static int show_failure(void) {
+	return (g_opt.show_all || g_sec_fail <= SHOW_MAX);
+}
 
-	if (g_skip_section)
-		return;
-	va_start(ap_ref, fmt);
-	va_copy(ap_ft, ap_ref);
-	exp_len = vsnprintf(expected, sizeof(expected), fmt, ap_ref);
-	err = run_ft(got, &got_len, &got_ret, fmt, ap_ft);
-	va_end(ap_ft);
-	va_end(ap_ref);
-
-	int ok = !err && got_ret == exp_len && got_len == exp_len &&
-	         memcmp(expected, got, exp_len) == 0;
-	if (ok) {
-		g_pass++;
-		if (g_verbose) {
-			printf(GREEN "  OK " RESET DIM "line %-4d " RESET, line);
-			print_escaped(fmt, strlen(fmt));
-			putchar('\n');
-		}
-		return;
+static void pass(int line, const char *label) {
+	g_pass++;
+	g_sec_pass++;
+	if (g_opt.verbose) {
+		printf(GREEN "  OK " RESET);
+		print_label(line, label);
+		putchar('\n');
 	}
+}
+
+void verdict(int line, const char *label, int ok, const char *why) {
+	if (ok)
+		return (pass(line, label));
 	g_fail++;
-	printf(RED "  KO " RESET DIM "line %-4d " RESET, line);
-	print_escaped(fmt, strlen(fmt));
-	if (err)
-		printf("  " YELLOW "%s" RESET, err);
-	putchar('\n');
-	printf("       expected (ret %3d): ", exp_len);
-	print_escaped(expected, exp_len < 200 ? exp_len : 200);
-	printf("\n       got      (ret %3d): ", got_ret);
-	print_escaped(got, got_len < 200 ? got_len : 200);
-	if (got_len != got_ret)
-		printf(YELLOW "  (wrote %d bytes, returned %d)" RESET, got_len, got_ret);
-	putchar('\n');
-}
-
-#define T(...) check(__LINE__, __VA_ARGS__)
-
-/* ------------------------------------------------------------------------ */
-
-static void test_plain(void) {
-	section("plain text");
-	T("");
-	T("hello");
-	T("hello\n");
-	T("tab\there");
-	T("%%");
-	T("100%%");
-	T("%%%%%%");
-	T("a%%b%%c");
-}
-
-static void test_char(void) {
-	section("%c");
-	T("%c", 'a');
-	T("%c%c%c", 'a', 'b', 'c');
-	T("[%c]", ' ');
-	T("[%c]", '\n');
-	T("[%c]", 0);
-	T("%c", 127);
-	T("%c", (char)200);
-	T("[%5c]", 'x');
-	T("[%-5c]", 'x');
-	T("[%1c]", 'x');
-}
-
-static void test_string(void) {
-	section("%s");
-	T("%s", "hello");
-	T("%s", "");
-	T("[%s]", "with spaces ");
-	T("%s %s", "two", "words");
-	T("%s", (char *)NULL);
-	T("[%10s]", "right");
-	T("[%-10s]", "left");
-	T("[%2s]", "longer than width");
-	T("[%.3s]", "truncate");
-	T("[%.0s]", "gone");
-	T("[%.10s]", "short");
-	T("[%10.3s]", "abcdef");
-	T("[%-10.3s]", "abcdef");
-	T("[%.*s]", 2, "abcdef");
-	T("[%.3s]", (char *)NULL);
-	T("[%10s]", (char *)NULL);
-}
-
-static void test_pointer(void) {
-	int x;
-
-	section("%p");
-	T("%p", (void *)&x);
-	T("%p", (void *)0);
-	T("%p", (void *)1);
-	T("%p", (void *)0xdeadbeef);
-	T("%p", (void *)ULONG_MAX);
-	T("%p", (void *)LONG_MIN);
-	T("[%20p]", (void *)&x);
-	T("[%-20p]", (void *)&x);
-	T("[%10p]", (void *)0);
-}
-
-static void test_int(void) {
-	section("%d %i");
-	T("%d", 0);
-	T("%d", 42);
-	T("%d", -42);
-	T("%i", 42);
-	T("%i", -1);
-	T("%d", INT_MAX);
-	T("%d", INT_MIN);
-	T("%d %i %d", 1, 2, 3);
-	T("[%5d]", 42);
-	T("[%-5d]", 42);
-	T("[%05d]", 42);
-	T("[%05d]", -42);
-	T("[%+d]", 42);
-	T("[%+d]", -42);
-	T("[%+d]", 0);
-	T("[% d]", 42);
-	T("[% d]", -42);
-	T("[%+ d]", 42);
-	T("[%.5d]", 42);
-	T("[%.5d]", -42);
-	T("[%.0d]", 0);
-	T("[%.d]", 0);
-	T("[%5.0d]", 0);
-	T("[%8.5d]", -42);
-	T("[%-8.5d]", -42);
-	T("[%08.5d]", 42);
-	T("[%+08d]", 42);
-	T("[%-+8d]", 42);
-	T("[% 08d]", -42);
-	T("[%.*d]", 4, 7);
-	T("[%.*d]", -1, 7);
-	T("[%1d]", INT_MIN);
-	T("[%20d]", INT_MIN);
-	T("[%-20d]", INT_MAX);
-}
-
-static void test_unsigned(void) {
-	section("%u");
-	T("%u", 0u);
-	T("%u", 42u);
-	T("%u", UINT_MAX);
-	T("%u", -1);
-	T("[%10u]", 42u);
-	T("[%-10u]", 42u);
-	T("[%010u]", 42u);
-	T("[%.5u]", 42u);
-	T("[%.0u]", 0u);
-}
-
-static void test_hex(void) {
-	section("%x %X");
-	T("%x", 0u);
-	T("%x", 255u);
-	T("%X", 255u);
-	T("%x", 0xdeadbeefu);
-	T("%X", 0xdeadbeefu);
-	T("%x", UINT_MAX);
-	T("%x", -1);
-	T("[%#x]", 255u);
-	T("[%#X]", 255u);
-	T("[%#x]", 0u);
-	T("[%8x]", 255u);
-	T("[%-8x]", 255u);
-	T("[%08x]", 255u);
-	T("[%#08x]", 255u);
-	T("[%#-8x]", 255u);
-	T("[%.6x]", 255u);
-	T("[%#.6x]", 255u);
-	T("[%.0x]", 0u);
-	T("[%#.0x]", 0u);
-}
-
-static void test_octal(void) {
-	section("%o");
-	T("%o", 0u);
-	T("%o", 8u);
-	T("%o", 0777u);
-	T("%o", UINT_MAX);
-	T("[%#o]", 8u);
-	T("[%#o]", 0u);
-	T("[%6o]", 8u);
-	T("[%-6o]", 8u);
-	T("[%06o]", 8u);
-	T("[%.4o]", 8u);
-	T("[%#.0o]", 0u);
-}
-
-static void test_float(void) {
-	section("%f %F");
-	T("%f", 0.0);
-	T("%f", 1.0);
-	T("%f", -1.0);
-	T("%f", 3.14159);
-	T("%f", 0.1);
-	T("%f", 0.5);
-	T("%f", 1.5);
-	T("%f", 2.5);
-	T("%f", 123456.789);
-	T("%f", 1e10);
-	T("%f", -0.0);
-	T("%F", 3.5);
-	T("%.0f", 0.5);
-	T("%.0f", 1.5);
-	T("%.0f", 2.4);
-	T("%.2f", 3.14159);
-	T("%.2f", 0.005);
-	T("%.10f", 1.0 / 3.0);
-	T("[%10.2f]", 3.14159);
-	T("[%-10.2f]", 3.14159);
-	T("[%010.2f]", -3.14159);
-	T("[%+f]", 1.0);
-	T("[% f]", 1.0);
-	T("[%#.0f]", 1.0);
-	T("%f", 1.0 / 0.0);
-	T("%f", -1.0 / 0.0);
-	T("%F", 1.0 / 0.0);
-	T("%f", 0.0 / 0.0);
-}
-
-static void test_length(void) {
-	section("length modifiers");
-	T("%hhd", 127);
-	T("%hhd", 128);
-	T("%hhd", -129);
-	T("%hhu", 256 + 7);
-	T("%hd", 32767);
-	T("%hd", 32768);
-	T("%hu", 65536 + 3);
-	T("%ld", LONG_MAX);
-	T("%ld", LONG_MIN);
-	T("%lu", ULONG_MAX);
-	T("%lx", ULONG_MAX);
-	T("%lld", LLONG_MAX);
-	T("%lld", LLONG_MIN);
-	T("%llu", ULLONG_MAX);
-	T("%llX", 0x123456789abcdefULL);
-	T("%zu", (size_t)SIZE_MAX);
-	T("%zd", (ssize_t)-1);
-	T("[%20ld]", LONG_MIN);
-	T("[%-+20lld]", LLONG_MAX);
-}
-
-static void test_mixed(void) {
-	section("mixed");
-	T("%d %s %c %x %u %p %%", 42, "str", 'c', 255u, 7u, (void *)0x1234);
-	T("name: %-10s age: %3d|", "bob", 7);
-	T("%s%s%s", "a", "", "c");
-	T("%c%s%d", 'x', "y", 1);
-	T("[%5%]");
-	T("%d%%", 50);
-	T("%x%X%o", 10u, 10u, 10u);
-}
-
-static void test_long_output(void) {
-	static char big[8000];
-
-	section("long output");
-	memset(big, 'a', sizeof(big) - 1);
-	big[sizeof(big) - 1] = 0;
-	big[4095] = 'B';
-	T("%s", big);
-	T("%s|%s", big + 4000, big + 4000);
-	T("[%5000d]", 42);
-	T("%.4100s|", big);
-	T("%4095s%c", "", 'X');
-}
-
-static void test_null_format(void) {
-	int status;
-	pid_t pid;
-
-	if (g_skip_section)
+	g_sec_fail++;
+	if (!show_failure())
 		return;
-	/* libc's behaviour is undefined here, so ft_printf is checked on its own:
-	 * it must not crash and must return -1. */
-	fflush(stdout);
-	pid = fork();
-	if (pid == 0) {
-		alarm(TIMEOUT_SEC);
-		dup2(open("/dev/null", O_WRONLY), STDOUT_FILENO);
-		_exit(ft_printf(NULL) == -1 ? 0 : 1);
+	printf(RED "  KO " RESET);
+	print_label(line, label);
+	if (why)
+		printf("  " YELLOW "%s" RESET, why);
+	putchar('\n');
+}
+
+void expect(int line, const char *label, const char *exp, int exp_len,
+            const t_result *res) {
+	long cmp_len;
+	long diff = 0;
+	int ok;
+
+	if (res->err)
+		ok = 0;
+	else if (exp_len < 0)
+		ok = res->ret[0] == -1 && res->stray_len == 0;
+	else {
+		cmp_len = exp_len < OUT_MAX ? exp_len : OUT_MAX;
+		ok = res->ret[0] == exp_len && res->out_len == exp_len &&
+		     res->stray_len == 0 && memcmp(exp, res->out, cmp_len) == 0;
 	}
-	waitpid(pid, &status, 0);
-	if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-		g_pass++;
-		if (g_verbose)
-			printf(GREEN "  OK " RESET "ft_printf(NULL) returns -1\n");
+	if (ok)
+		return (pass(line, label));
+	g_fail++;
+	g_sec_fail++;
+	if (!show_failure())
+		return;
+	printf(RED "  KO " RESET);
+	print_label(line, label);
+	if (res->err)
+		printf("  " YELLOW "%s" RESET, res->err);
+	putchar('\n');
+	if (exp_len < 0) {
+		printf("       expected: return -1 (libc fails on this one)\n");
+		if (!res->err)
+			printf("       got     : return %d\n", res->ret[0]);
 	} else {
-		g_fail++;
-		printf(RED "  KO " RESET "ft_printf(NULL) should return -1%s\n",
-		       WIFSIGNALED(status) ? " (crashed)" : "");
+		long n = res->out_len < OUT_MAX ? res->out_len : OUT_MAX;
+		long e = exp_len < OUT_MAX ? exp_len : OUT_MAX;
+		while (diff < n && diff < e && exp[diff] == res->out[diff])
+			diff++;
+		printf("       expected (ret %3d): ", exp_len);
+		print_window(exp, e, diff);
+		if (res->err)
+			printf("\n       got      (no ret) : ");
+		else
+			printf("\n       got      (ret %3d): ", res->ret[0]);
+		print_window(res->out, n, diff);
+		if (res->out_len != res->ret[0] && !res->err)
+			printf(YELLOW "  (wrote %ld bytes, returned %d)" RESET,
+			       res->out_len, res->ret[0]);
+		if (n && e && diff < n && diff < e && (n > 100 || e > 100))
+			printf(YELLOW "  (first difference at byte %ld)" RESET, diff);
+		putchar('\n');
+	}
+	if (res->stray_len) {
+		printf("       " YELLOW "also wrote %ld bytes to stdout: " RESET,
+		       res->stray_len);
+		print_window(res->stray,
+		             res->stray_len < (long)sizeof(g_stray) ? res->stray_len
+		                                                    : (long)sizeof(g_stray),
+		             0);
+		putchar('\n');
 	}
 }
 
-static void test_return(void) {
-	section("ft_printf return value");
-	test_null_format();
+void vcheck(int line, const char *fmt, va_list ap) {
+	t_result res;
+	va_list ref;
+	int exp_len;
+
+	if (g_sec_timeouts >= MAX_TIMEOUTS) {
+		g_fail++;
+		g_sec_fail++;
+		g_sec_skipped++;
+		return;
+	}
+	va_copy(ref, ap);
+	exp_len = vsnprintf(g_exp, OUT_MAX, fmt, ref);
+	va_end(ref);
+	if (child_start(CAP_FD))
+		child_exit(ft_vdprintf(child_fd(), fmt, ap), 0);
+	child_wait(&res);
+	expect(line, fmt, g_exp, exp_len, &res);
+}
+
+void check(int line, const char *fmt, ...) {
+	va_list ap;
+
+	va_start(ap, fmt);
+	vcheck(line, fmt, ap);
+	va_end(ap);
 }
 
 /* ------------------------------------------------------------------------ */
+/* PRNG (xorshift32)                                                        */
+
+static unsigned g_rnd = 42;
+
+void rnd_seed(unsigned seed) { g_rnd = seed ? seed : 1; }
+
+unsigned rnd(void) {
+	g_rnd ^= g_rnd << 13;
+	g_rnd ^= g_rnd >> 17;
+	g_rnd ^= g_rnd << 5;
+	return (g_rnd);
+}
+
+unsigned rnd_below(unsigned n) { return (n ? rnd() % n : 0); }
+
+/* ------------------------------------------------------------------------ */
+
+typedef struct s_section {
+	const char *name;
+	void (*fn)(void);
+	int optional;
+	const char *desc;
+} t_section;
+
+static const t_section g_sections[] = {
+	{"text", test_text, 0, "plain text and %%"},
+	{"char", test_char, 0, "%c"},
+	{"string", test_string, 0, "%s"},
+	{"pointer", test_pointer, 0, "%p"},
+	{"int", test_int, 0, "%d %i"},
+	{"unsigned", test_unsigned, 0, "%u"},
+	{"hex", test_hex, 0, "%x %X"},
+	{"octal", test_octal, 0, "%o"},
+	{"length", test_length, 0, "hh h l ll z modifiers"},
+	{"star", test_star, 0, "precision given as .*"},
+	{"mixed", test_mixed, 0, "several conversions in one format"},
+	{"float", test_float, 0, "%f %F"},
+	{"float-round", test_float_round, 0, "%f rounding, every precision"},
+	{"grid-int", test_grid_int, 0, "every flag/width/precision on %d %i"},
+	{"grid-unsigned", test_grid_unsigned, 0, "same on %u %x %X %o"},
+	{"grid-char", test_grid_char, 0, "same on %c"},
+	{"grid-string", test_grid_string, 0, "same on %s"},
+	{"grid-pointer", test_grid_pointer, 0, "same on %p"},
+	{"grid-length", test_grid_length, 0, "length modifiers x boundaries"},
+	{"grid-float", test_grid_float, 0, "same on %f %F"},
+	{"many-args", test_many_args, 0, "lots of arguments, ints and doubles"},
+	{"buffer", test_buffer, 0, "outputs around and above 4096 bytes"},
+	{"api", test_api, 0, "ft_printf on stdout, repeated calls"},
+	{"errors", test_errors, 0, "NULL format, bad fd, overflowing width"},
+	{"fuzz", test_fuzz, 0, "random single conversions (-s, -n)"},
+	{"fuzz-multi", test_fuzz_multi, 0, "random formats with 6 conversions"},
+	{"ub", test_ub, 1, "undefined behaviour, compared to glibc"},
+	{"extra", test_extra, 1, "features beyond the subject (* width...)"},
+};
+
+#define N_SECTIONS (int)(sizeof(g_sections) / sizeof(g_sections[0]))
+
+static int selected(const t_section *s, int argc, char **argv) {
+	if (argc == 0)
+		return (!s->optional);
+	for (int i = 0; i < argc; i++)
+		if (strstr(s->name, argv[i]))
+			return (1);
+	return (0);
+}
+
+static void usage(const char *name) {
+	fprintf(stderr,
+	        "usage: %s [-v] [-a] [-l] [-s seed] [-n count] [section ...]\n",
+	        name);
+	exit(2);
+}
 
 int main(int argc, char **argv) {
 	int i = 1;
 
-	if (i < argc && strcmp(argv[i], "-v") == 0) {
-		g_verbose = 1;
-		i++;
+	for (; i < argc && argv[i][0] == '-'; i++) {
+		if (!strcmp(argv[i], "-v"))
+			g_opt.verbose = 1;
+		else if (!strcmp(argv[i], "-a"))
+			g_opt.show_all = 1;
+		else if (!strcmp(argv[i], "-s") && i + 1 < argc)
+			g_opt.seed = strtoul(argv[++i], NULL, 0);
+		else if (!strcmp(argv[i], "-n") && i + 1 < argc)
+			g_opt.fuzz_n = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-l")) {
+			for (int s = 0; s < N_SECTIONS; s++)
+				printf("  %-14s%c %s\n", g_sections[s].name,
+				       g_sections[s].optional ? '*' : ' ',
+				       g_sections[s].desc);
+			return (0);
+		} else
+			usage(argv[0]);
 	}
-	g_argc = argc - i;
-	g_argv = argv + i;
-
-	test_plain();
-	test_char();
-	test_string();
-	test_pointer();
-	test_int();
-	test_unsigned();
-	test_hex();
-	test_octal();
-	test_float();
-	test_length();
-	test_mixed();
-	test_long_output();
-	test_return();
-
-	printf("\n" BOLD "%d/%d passed" RESET, g_pass, g_pass + g_fail);
+	/* glibc prints "stack smashing detected" on the tty unless told not to */
+	setenv("LIBC_FATAL_STDERR_", "1", 1);
+	g_null_fd = open("/dev/null", O_WRONLY);
+	g_out_fd = make_tmp();
+	g_stray_fd = make_tmp();
+	g_shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+	                MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (g_shared == MAP_FAILED) {
+		perror("mmap");
+		return (2);
+	}
+	for (int s = 0; s < N_SECTIONS; s++) {
+		if (!selected(&g_sections[s], argc - i, argv + i))
+			continue;
+		printf(BOLD "== %s" RESET DIM " (%s)" RESET "\n", g_sections[s].name,
+		       g_sections[s].desc);
+		g_sec_pass = 0;
+		g_sec_fail = 0;
+		g_sec_timeouts = 0;
+		g_sec_skipped = 0;
+		g_sections[s].fn();
+		if (g_sec_skipped)
+			printf(YELLOW "  %d tests not run after %d timeouts, counted as "
+			              "failed\n" RESET,
+			       g_sec_skipped, MAX_TIMEOUTS);
+		if (g_sec_fail > SHOW_MAX && !g_opt.show_all)
+			printf(DIM "  ... %d more failures (use -a to see them)\n" RESET,
+			       g_sec_fail - SHOW_MAX);
+		printf("   %s%d/%d" RESET "\n\n", g_sec_fail ? RED : GREEN, g_sec_pass,
+		       g_sec_pass + g_sec_fail);
+	}
+	printf(BOLD "%d/%d passed" RESET, g_pass, g_pass + g_fail);
 	if (g_fail)
 		printf(", " RED "%d failed" RESET "\n", g_fail);
 	else
