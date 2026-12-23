@@ -11,6 +11,8 @@
 /*                                                                            */
 /* ************************************************************************** */
 
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "ft_printf_intern.h"
@@ -19,16 +21,20 @@ static t_fmt_val get_signed_value(va_list ap, t_fmt_tag tag) {
 	t_fmt_val v;
 
 	v.int64 = 0;
-	if (tag.size == FSIZE_HH || tag.flags & FLAG_C)
-		v.int64 = (char)va_arg(ap, int);
-	else if (tag.size == 0)
+	if (tag.size == FSIZE_HH || tag.flags & FLAG_C) {
+		v.c = va_arg(ap, int);
+		v.int64 = v.c;
+	} else if (tag.size == 0)
 		v.int64 = va_arg(ap, int);
-	else if (tag.size == FSIZE_H)
-		v.int64 = (short int)va_arg(ap, int);
-	else if (tag.size == FSIZE_L)
+	else if (tag.size == FSIZE_H) {
+		v.si = va_arg(ap, int);
+		v.int64 = v.si;
+	} else if (tag.size == FSIZE_L)
 		v.int64 = va_arg(ap, long int);
 	else if (tag.size == FSIZE_LL)
 		v.int64 = va_arg(ap, long long int);
+	else if (tag.size == FSIZE_Z)
+		v.int64 = va_arg(ap, size_t);
 	return (v);
 }
 
@@ -46,6 +52,8 @@ static t_fmt_val get_unsigned_value(va_list ap, t_fmt_tag tag) {
 		v.lu = va_arg(ap, unsigned long int);
 	else if (tag.size == FSIZE_LL)
 		v.llu = va_arg(ap, unsigned long long int);
+	else if (tag.size == FSIZE_Z)
+		v.uint64 = va_arg(ap, size_t);
 	return (v);
 }
 

@@ -83,3 +83,14 @@ size_t get_nb_len(const int64_t snb, const t_fmt_tag tag, const int issigned,
 		len++;
 	return (len);
 }
+
+void put_nbr(char *str, uint64_t nb, size_t len, t_fmt_tag tag) {
+	char *base;
+	const int baselen = base_fromtag(&base, tag);
+
+	if (!nb) str[--len] = base[0];
+	while (nb) {
+		str[--len] = base[nb % baselen];
+		nb /= baselen;
+	}
+}

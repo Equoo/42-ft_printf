@@ -17,17 +17,6 @@
 #include "ft_printf_intern.h"
 #include "libft.h"
 
-static void put_nbr(char *str, uint64_t nb, size_t len, t_fmt_tag tag) {
-	char *base;
-	const int baselen = base_fromtag(&base, tag);
-
-	if (!nb) str[--len] = base[0];
-	while (nb) {
-		str[--len] = base[nb % baselen];
-		nb /= baselen;
-	}
-}
-
 size_t format_unsigned(char *str, uint64_t nb, t_fmt_tag tag) {
 	size_t nblen;
 	const size_t len = get_nb_len(nb, tag, 0, &nblen);

@@ -97,6 +97,7 @@ t_fmt_tag extract_tag(char **format);
 t_fmt_flags char_to_flag(char c, t_fmt_flags *out);
 t_fmt_flags char_to_typeflag(char c, t_fmt_flags *out);
 int has_flags(t_fmt_flags a, t_fmt_flags b);
+void put_nbr(char *str, uint64_t nb, size_t len, t_fmt_tag tag);
 
 size_t format_value(char *buffer, t_fmt_val value, t_fmt_tag tag);
 size_t format_signed(char *str, int64_t nb, t_fmt_tag tag);

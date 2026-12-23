@@ -28,7 +28,7 @@ size_t format_string(char *buffer, char *str, t_fmt_tag tag) {
 			str = "(null)";
 	}
 	len = ft_strlen(str);
-	if (tag.precision != -1) len = ft_min(len, tag.precision);
+	if (tag.precision >= 0) len = ft_min(len, tag.precision);
 	written = fill_format(&buffer, tag, len);
 	ft_memcpy(buffer, str, len);
 	written += len;
